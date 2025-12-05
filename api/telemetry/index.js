@@ -6,7 +6,7 @@ module.exports = async function (req, res) {
   try {
     // CORS for browser clients / EventSource
     res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
     if (req.method === 'OPTIONS') return res.status(204).end();
 
@@ -60,6 +60,35 @@ module.exports = async function (req, res) {
           timestamp_local: timestampLocal
         }
       });
+    }
+
+    if (req.method === 'DELETE') {
+      // To avoid accidental deletes, require explicit confirm=true query param or { confirm: true } in body
+      const qConfirm = (req.query && req.query.confirm) || (req.body && req.body.confirm);
+      const confirmed = (qConfirm === 'true' || qConfirm === true || qConfirm === '1');
+      if (!confirmed) return res.status(400).json({ error: 'Missing confirm=true to perform bulk delete' });
+
+      const delRes = await (await connectToDatabase()) || true;
+      try {
+        const result = await Telemetry.deleteMany({});
+        // Broadcast to SSE clients that data was cleared
+        try { broadcaster.broadcast({ cleared: true }); } catch (e) { console.warn('broadcast clear failed', e); }
+        // Publish to Redis if configured so external realtime servers can notify clients
+        try {
+          const REDIS_URL = process.env.REDIS_URL;
+          if (REDIS_URL) {
+            const Redis = require('ioredis');
+            const r = new Redis(REDIS_URL);
+            r.publish('telemetry', JSON.stringify({ cleared: true }));
+            r.disconnect();
+          }
+        } catch (e) { console.warn('redis publish failed', e); }
+
+        return res.json({ deletedCount: result.deletedCount || 0 });
+      } catch (e) {
+        console.error('Error deleting telemetry', e);
+        return res.status(500).json({ error: e.message });
+      }
     }
 
     if (req.method === 'GET') {
