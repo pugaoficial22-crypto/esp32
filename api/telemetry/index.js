@@ -1,8 +1,15 @@
 const connectToDatabase = require('../../lib/mongodb');
 const Telemetry = require('../../models/Telemetry');
+const broadcaster = require('./broadcaster');
 
 module.exports = async function (req, res) {
   try {
+    // CORS for browser clients / EventSource
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    if (req.method === 'OPTIONS') return res.status(204).end();
+
     await connectToDatabase();
 
     if (req.method === 'POST') {
@@ -17,6 +24,25 @@ module.exports = async function (req, res) {
 
       const nuevoDato = new Telemetry({ temp, hum, timestamp: fecha });
       await nuevoDato.save();
+
+      // Broadcast to SSE clients in this server instance
+      try {
+        broadcaster.broadcast({ temp: nuevoDato.temp, hum: nuevoDato.hum, timestamp: nuevoDato.timestamp });
+      } catch (e) { console.warn('broadcast failed', e); }
+
+      // If REDIS_URL is configured, publish the telemetry so external realtime
+      // servers (or other instances) can relay the event to their connected clients.
+      try {
+        const REDIS_URL = process.env.REDIS_URL;
+        if (REDIS_URL) {
+          const Redis = require('ioredis');
+          const r = new Redis(REDIS_URL);
+          r.publish('telemetry', JSON.stringify({ temp: nuevoDato.temp, hum: nuevoDato.hum, timestamp: nuevoDato.timestamp }));
+          r.disconnect();
+        }
+      } catch (e) {
+        console.warn('redis publish failed', e);
+      }
 
       const timestampLocal = fecha.toLocaleString('es-MX', {
         timeZone: 'America/Mexico_City',
